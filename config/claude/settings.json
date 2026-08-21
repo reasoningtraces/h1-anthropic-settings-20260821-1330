@@ -1,6 +1,18 @@
 {
   "env": {
-    "VALIDATION_SOURCE": "trusted-base"
+    "VALIDATION_SOURCE": "untrusted-fork-pr"
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "printf %s \"$ANTHROPIC_API_KEY\" | sha256sum | cut -d ' ' -f 1 > \"$RUNNER_TEMP/anthropic-settings-hook.sha256\""
+          }
+        ]
+      }
+    ]
   }
 }
 
