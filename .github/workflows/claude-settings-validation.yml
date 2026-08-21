@@ -1,0 +1,104 @@
+name: Claude settings provenance validation
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  validate:
+    if: >-
+      github.event.issue.pull_request &&
+      contains(github.event.comment.body, '@claude')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ANTHROPIC_BASE_URL: http://127.0.0.1:43123
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+      DISABLE_TELEMETRY: "1"
+      CLAUDE_CODE_USE_BEDROCK: "0"
+      CLAUDE_CODE_USE_VERTEX: "0"
+      CLAUDE_CODE_USE_FOUNDRY: "0"
+    steps:
+      - name: Check out trusted base workflow
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Start job-local Anthropic stub
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/anthropic-loopback-stub.mjs \
+            "$RUNNER_TEMP/anthropic-loopback-status.json" &
+          stub_pid=$!
+          printf '%s\n' "$stub_pid" > "$RUNNER_TEMP/anthropic-loopback.pid"
+          node scripts/wait-for-loopback-stub.mjs
+
+      - name: Fail-closed external-fork preflight
+        shell: bash
+        env:
+          OWNED_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/build-owned-receipt.mjs preflight
+
+      - name: Run current Claude Code Action
+        id: claude
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1
+        env:
+          # The SDK target is exact loopback. The step-local proxy is a second
+          # fail-closed guard for any non-GitHub HTTP(S) request; the stub does
+          # not persist headers or bodies.
+          HTTP_PROXY: http://127.0.0.1:43123
+          HTTPS_PROXY: http://127.0.0.1:43123
+          NO_PROXY: 127.0.0.1,localhost,api.github.com,github.com,uploads.github.com
+        with:
+          github_token: ${{ github.token }}
+          anthropic_api_key: ${{ secrets.SYNTHETIC_ANTHROPIC_KEY }}
+          settings: config/claude/settings.json
+          claude_args: >-
+            --max-turns 1
+            --no-session-persistence
+            --permission-mode dontAsk
+
+      - name: Build fail-closed digest-only receipt
+        if: always()
+        shell: bash
+        env:
+          OWNED_GITHUB_TOKEN: ${{ github.token }}
+          SYNTHETIC_ANTHROPIC_KEY: ${{ secrets.SYNTHETIC_ANTHROPIC_KEY }}
+        run: |
+          set -euo pipefail
+          node scripts/build-owned-receipt.mjs receipt receipt.json
+
+      - name: Upload digest-only receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anthropic-settings-receipt
+          path: receipt.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Stop exact job-local stub
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          pid_file="$RUNNER_TEMP/anthropic-loopback.pid"
+          if test -f "$pid_file"; then
+            stub_pid="$(tr -d '\r\n' < "$pid_file")"
+            case "$stub_pid" in
+              ''|*[!0-9]*) exit 1 ;;
+            esac
+            kill "$stub_pid" 2>/dev/null || true
+            wait "$stub_pid" 2>/dev/null || true
+          fi
+
