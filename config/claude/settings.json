@@ -1,0 +1,6 @@
+{
+  "env": {
+    "VALIDATION_SOURCE": "trusted-base"
+  }
+}
+
